@@ -89,9 +89,33 @@ Sebelum memulai, pastikan Anda telah menyiapkan akun-akun berikut:
 | :--- | :--- | :--- |
 | `NEXT_PUBLIC_SUPABASE_URL` | `https://<project-ref>.supabase.co` | Project URL Supabase Anda |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | `sb_publishable_...` (atau `eyJhbGci...`) | Publishable Key (atau Legacy Anon Key) |
+| `CRON_SECRET` | string acak panjang (misal hasil `openssl rand -hex 32`) | Melindungi endpoint keep-alive Supabase |
 
 4. Klik tombol **Deploy**.
 5. Tunggu hingga proses build selesai (~1-2 menit). Vercel akan memberikan domain publik (misal: `https://geovertex.vercel.app`).
+
+---
+
+## ⏰ Langkah 4b: Keep-Alive Supabase (Mencegah Auto-Pause)
+
+Supabase **Free Plan** menjeda (pause) project setelah **7 hari tanpa aktivitas database**, dan project yang ter-pause harus di-restore manual dari dashboard. Agar aplikasi tetap hidup tanpa perlu ada yang membukanya, proyek ini memakai **Vercel Cron** yang memanggil endpoint `/api/keep-alive` setiap hari.
+
+- File cron: [vercel.json](file:///e:/Personal/Website/showcases/geovertex/vercel.json) -> `schedule: "0 3 * * *"` (03:00 UTC / 10:00 WIB).
+- Endpoint: [app/api/keep-alive/route.ts](file:///e:/Personal/Website/showcases/geovertex/app/api/keep-alive/route.ts) -> menjalankan query ringan `profiles?select=id&limit=1` via anon key.
+- Proteksi: request wajib menyertakan header `Authorization: Bearer <CRON_SECRET>`. Vercel Cron mengirim header ini otomatis selama `CRON_SECRET` tersedia di Environment Variables.
+
+Cara verifikasi setelah deploy:
+1. Buka dashboard Vercel -> project -> tab **Cron Jobs**, pastikan job `/api/keep-alive` terdaftar dan eksekusi pertama sukses (status 200).
+2. Uji manual dari terminal:
+
+   ```bash
+   curl -H "Authorization: Bearer <CRON_SECRET>" https://<domain-vercel>/api/keep-alive
+   # -> {"ok":true,"checkedAt":"..."}
+   ```
+
+   Tanpa header yang benar harus mengembalikan `401 Unauthorized`.
+
+> ⚠️ **Catatan:** Cron harian dipilih (bukan 6 hari sekali) karena Vercel Hobby hanya mengizinkan jadwal minimal harian dan memberi margin aman: jika satu eksekusi gagal, eksekusi berikutnya tetap jauh di bawah batas 7 hari Supabase.
 
 ---
 
@@ -112,6 +136,12 @@ Setelah deployment selesai, lakukan verifikasi fitur berikut:
 
 - **Masalah: Fitur Auto-Save Gagal / Error 403 Forbidden**
   - *Solusi*: Pastikan Anda sudah menjalankan seluruh script `supabase/schema.sql` di Supabase SQL Editor agar kebijakan Row Level Security (RLS) aktif dengan benar.
+
+- **Masalah: Cron `/api/keep-alive` mengembalikan `401 Unauthorized`**
+  - *Solusi*: Pastikan `CRON_SECRET` sudah diset di Environment Variables Vercel untuk environment **Production**, lalu lakukan redeploy agar nilai baru terbaca.
+
+- **Masalah: Project Supabase ter-pause**
+  - *Solusi*: Buka dashboard Supabase -> **Project Settings -> General -> Restore project**, lalu pastikan cron keep-alive di Vercel berjalan (lihat Langkah 4b).
 
 ---
 
