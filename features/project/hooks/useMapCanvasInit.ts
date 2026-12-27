@@ -9,7 +9,7 @@ export function useMapCanvasInit(mapContainerRef: React.RefObject<HTMLDivElement
   const measurementGroupRef = useRef<L.LayerGroup | null>(null);
   const focusedMeasurementGroupRef = useRef<L.LayerGroup | null>(null);
 
-  const [activeLayerId, setActiveLayerId] = useState<string>('carto-light');
+  const [activeLayerId, setActiveLayerId] = useState<string>('osm');
   const [showLayerMenu, setShowLayerMenu] = useState<boolean>(false);
   const [isMapReady, setIsMapReady] = useState<boolean>(false);
 
