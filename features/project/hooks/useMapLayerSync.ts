@@ -1,17 +1,20 @@
 import React, { useEffect, useRef } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import L from 'leaflet';
-import { FeatureCollection } from 'geojson';
-import { calculatePolygonArea, calculatePolygonPerimeter, calculateLineLength, formatArea, formatDistance, latLngToUtm } from '@/lib/gis';
+import { Feature, FeatureCollection } from 'geojson';
+import { calculatePolygonArea, calculatePolygonPerimeter, calculateLineLength, formatArea, formatDistance } from '@/lib/gis';
 import { CoordinateMode } from '@/lib/types';
 import { getFlatLatLngs, createCustomPinIcon } from '../utils/leafletHelpers';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { FeatureActionButtons } from '../components/FeatureActionButtons';
 import { useProjectStore } from '../store/useProjectStore';
 
+const LAYER_BATCH_SIZE = 60;
+
 interface UseMapLayerSyncOptions {
   mapInstanceRef: React.RefObject<L.Map | null>;
   geojsonGroupRef: React.RefObject<L.FeatureGroup | null>;
+  markerClusterGroupRef: React.RefObject<L.MarkerClusterGroup | null>;
   isMapReady: boolean;
   geoJsonData?: FeatureCollection;
   coordinateMode?: CoordinateMode;
@@ -29,9 +32,50 @@ interface UseMapLayerSyncOptions {
   readOnly?: boolean;
 }
 
+interface TargetFeature {
+  key: string;
+  feature: Feature;
+  signature: string;
+}
+
+function shouldClusterFeature(feature: Feature): boolean {
+  const props = (feature.properties || {}) as Record<string, unknown>;
+  const geomType = feature.geometry?.type;
+  return props.isTemporary === true && (geomType === 'Point' || geomType === 'MultiPoint');
+}
+
+function getFeatureKey(feature: Feature | undefined, index: number): string {
+  const rawId = (feature?.properties as Record<string, unknown> | null | undefined)?.id;
+  if (typeof rawId === 'string' && rawId.length > 0) return rawId;
+  if (typeof rawId === 'number') return String(rawId);
+  return `__feature_${index}`;
+}
+
+function getFeatureSignature(feature: Feature): string {
+  const properties = { ...((feature.properties || {}) as Record<string, unknown>) };
+  delete properties.latLngs;
+  delete properties.geojson;
+  return JSON.stringify({ geometry: feature.geometry, properties });
+}
+
+function getLayerFeatureId(layer: L.Layer): string | null {
+  const anyLayer = layer as any;
+  const id = anyLayer._pm_temp_id || anyLayer.feature?.properties?.id;
+  return typeof id === 'string' && id.length > 0 ? id : null;
+}
+
+function scheduleNextFrame(callback: () => void): void {
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(callback);
+    return;
+  }
+  setTimeout(callback, 16);
+}
+
 export function useMapLayerSync({
   mapInstanceRef,
   geojsonGroupRef,
+  markerClusterGroupRef,
   isMapReady,
   geoJsonData = { type: 'FeatureCollection', features: [] },
   coordinateMode = 'UTM',
@@ -48,18 +92,40 @@ export function useMapLayerSync({
   clearFocusedMeasurements,
   readOnly = false,
 }: UseMapLayerSyncOptions) {
-  const mapGeoJsonStrRef = useRef<string>('');
   const isInternalUserActionRef = useRef<boolean>(false);
   const syncMapToStateRef = useRef<() => void>(() => {});
   const isInitialFitDoneRef = useRef<boolean>(false);
+  const layerRegistryRef = useRef<Map<string, L.Layer>>(new Map());
+  const featureSignatureRef = useRef<Map<string, string>>(new Map());
+  const renderTokenRef = useRef<number>(0);
+
+  const removeLayerFromMap = (layer: L.Layer) => {
+    const group = geojsonGroupRef.current;
+    const clusterGroup = markerClusterGroupRef.current;
+    if (group && group.hasLayer(layer)) {
+      group.removeLayer(layer);
+    } else if (clusterGroup && clusterGroup.hasLayer(layer)) {
+      clusterGroup.removeLayer(layer);
+    }
+  };
+
+  const isDrawingActive = (): boolean => {
+    const map = mapInstanceRef.current;
+    if (!map) return false;
+    if (map.getContainer().classList.contains('geoman-drawing')) return true;
+    return typeof map.pm?.globalDrawModeEnabled === 'function' && map.pm.globalDrawModeEnabled();
+  };
 
   const syncMapToState = () => {
     if (!geojsonGroupRef.current) return;
 
     isInternalUserActionRef.current = true;
 
-    const features: any[] = [];
-    const layers = geojsonGroupRef.current.getLayers();
+    const features: Feature[] = [];
+    const layers = [
+      ...geojsonGroupRef.current.getLayers(),
+      ...(markerClusterGroupRef.current?.getLayers() || []),
+    ];
 
     layers.forEach((layer: any) => {
       let geojson: any = null;
@@ -104,14 +170,12 @@ export function useMapLayerSync({
       features,
     };
 
-    console.log(`✏️ [Geoman Canvas Sync] Total ${features.length} geometri aktif di peta:`, updatedCollection);
-
-    const serialized = JSON.stringify(updatedCollection);
-    mapGeoJsonStrRef.current = serialized;
     onGeoJsonChange(updatedCollection);
   };
 
-  syncMapToStateRef.current = syncMapToState;
+  useEffect(() => {
+    syncMapToStateRef.current = syncMapToState;
+  });
 
   const bindLayerInteractiveListeners = (layer: any, props: any = {}) => {
     if (!layer) return;
@@ -122,7 +186,7 @@ export function useMapLayerSync({
         : Math.random().toString(36).substring(2, 11));
     }
 
-    const updatePopupContent = () => {
+    const buildPopupHtml = () => {
       let currentGeo: any = null;
       if (typeof layer.toGeoJSON === 'function') {
         try {
@@ -188,7 +252,7 @@ export function useMapLayerSync({
         ? 'bg-amber-100 text-amber-800 border-amber-300 font-mono'
         : 'bg-emerald-100 text-emerald-700 border-emerald-300';
 
-      const tooltipHtml = `
+      return `
         <div class="p-2.5 text-xs font-sans min-w-52.5 space-y-2">
           <div class="flex items-center justify-between border-b border-zinc-200 pb-1.5 gap-2">
             <p class="font-bold text-zinc-900 text-sm truncate max-w-32.5 m-0">${name}</p>
@@ -205,19 +269,12 @@ export function useMapLayerSync({
           </div>
         </div>
       `;
-
-      if (tooltipHtml) {
-        const popup = layer.getPopup();
-        if (popup) {
-          layer.setPopupContent(tooltipHtml);
-        } else {
-          layer.bindPopup(tooltipHtml, { autoPan: true });
-        }
-      }
     };
 
     let activeRoot: Root | null = null;
-    updatePopupContent();
+
+    // Popup content is built lazily on open so large GPX imports stay responsive.
+    layer.bindPopup(() => buildPopupHtml(), { autoPan: true });
 
     const safeUnmountRoot = () => {
       if (activeRoot) {
@@ -232,6 +289,10 @@ export function useMapLayerSync({
     };
 
     layer.on('popupopen', () => {
+      if (isDrawingActive()) {
+        layer.closePopup();
+        return;
+      }
       safeUnmountRoot();
       const featureId = layer._pm_temp_id;
       setTimeout(() => {
@@ -272,7 +333,12 @@ export function useMapLayerSync({
                 },
                 onDeleteFeature: (id: string) => {
                   layer.closePopup();
-                  geojsonGroupRef.current?.removeLayer(layer);
+                  removeLayerFromMap(layer);
+                  const removedId = getLayerFeatureId(layer);
+                  if (removedId) {
+                    layerRegistryRef.current.delete(removedId);
+                    featureSignatureRef.current.delete(removedId);
+                  }
                   onDeleteFeature?.(id);
                   syncMapToStateRef.current?.();
                 },
@@ -281,23 +347,28 @@ export function useMapLayerSync({
             )
           );
         }
-      }, 50);
+      }, 0);
     });
 
     layer.on('popupclose', safeUnmountRoot);
     layer.on('remove', safeUnmountRoot);
 
     layer.on('click', (e: L.LeafletMouseEvent) => {
+      if (isDrawingActive()) {
+        layer.closePopup?.();
+        return;
+      }
       L.DomEvent.stopPropagation(e);
       setSelectedFeatureId(layer._pm_temp_id);
-      updatePopupContent();
     });
 
     const handleLayerGeomChange = () => {
       if (layer._pm_temp_id === selectedFeatureIdRef.current) {
         updateFocusedMeasurementsForLayer(layer);
       }
-      updatePopupContent();
+      if (typeof layer.isPopupOpen === 'function' && layer.isPopupOpen()) {
+        layer.setPopupContent(buildPopupHtml());
+      }
       syncMapToState();
     };
 
@@ -305,7 +376,6 @@ export function useMapLayerSync({
       if (layer._pm_temp_id === selectedFeatureIdRef.current) {
         updateFocusedMeasurementsForLayer(layer);
       }
-      updatePopupContent();
     };
 
     layer.on('pm:edit', handleLayerGeomChange);
@@ -315,93 +385,192 @@ export function useMapLayerSync({
     layer.on('pm:markerdragend', handleLayerGeomChange);
   };
 
-  // Sync external geoJsonData to Leaflet map
+  const createFeatureLayer = (feature: Feature, key: string): L.Layer | null => {
+    let createdLayer: L.Layer | null = null;
+
+    const geojsonLayer = L.geoJSON(feature, {
+      style: (feat: any) => {
+        const color = feat?.properties?.color || '#3b82f6';
+        return {
+          color,
+          fillColor: color,
+          fillOpacity: 0.3,
+          weight: 3,
+          className: 'map-feature-layer',
+        };
+      },
+      pointToLayer: (feat: any, latlng: L.LatLng) => {
+        const color = feat?.properties?.color || '#3b82f6';
+        return L.marker(latlng, { icon: createCustomPinIcon(color) });
+      },
+      onEachFeature: (feat: any, layer: any) => {
+        bindLayerInteractiveListeners(layer, { ...(feat.properties || {}), id: key });
+
+        layer.on('pm:edit', () => syncMapToStateRef.current());
+        layer.on('pm:dragend', () => syncMapToStateRef.current());
+        layer.on('pm:remove', () => {
+          removeLayerFromMap(layer);
+          layerRegistryRef.current.delete(key);
+          featureSignatureRef.current.delete(key);
+          syncMapToStateRef.current();
+        });
+      },
+    });
+
+    geojsonLayer.eachLayer((layer: L.Layer) => {
+      createdLayer = layer;
+    });
+
+    return createdLayer;
+  };
+
+  // Sync external geoJsonData to Leaflet map incrementally (diff by feature id)
   useEffect(() => {
     const map = mapInstanceRef.current;
     const group = geojsonGroupRef.current;
+    const clusterGroup = markerClusterGroupRef.current;
 
     if (!isMapReady || !map || !group) return;
 
-    const currentExternalStr = JSON.stringify(geoJsonData);
-    const currentLayerCount = group.getLayers().length;
-    const targetFeatureCount = geoJsonData?.features?.length ?? 0;
+    const token = ++renderTokenRef.current;
+    const features = geoJsonData?.features ?? [];
+    const targetMap = new Map<string, TargetFeature>();
 
-    if (isInternalUserActionRef.current && currentLayerCount === targetFeatureCount) {
+    features.forEach((feature, index) => {
+      const key = getFeatureKey(feature, index);
+      targetMap.set(key, {
+        key,
+        feature,
+        signature: getFeatureSignature(feature),
+      });
+    });
+
+    const targetKeys = new Set(targetMap.keys());
+    const registry = layerRegistryRef.current;
+    const signatures = featureSignatureRef.current;
+
+    const totalLayerCount =
+      group.getLayers().length + (clusterGroup?.getLayers().length || 0);
+
+    if (isInternalUserActionRef.current && totalLayerCount === features.length) {
       isInternalUserActionRef.current = false;
-      mapGeoJsonStrRef.current = currentExternalStr;
+      const layerById = new Map<string, L.Layer>();
+      const registerLayer = (layer: L.Layer) => {
+        const id = getLayerFeatureId(layer);
+        if (id) layerById.set(id, layer);
+      };
+      group.getLayers().forEach(registerLayer);
+      clusterGroup?.getLayers().forEach(registerLayer);
+
+      const nextRegistry = new Map<string, L.Layer>();
+      const nextSignatures = new Map<string, string>();
+      targetMap.forEach((entry) => {
+        const layer = layerById.get(entry.key);
+        if (layer) nextRegistry.set(entry.key, layer);
+        nextSignatures.set(entry.key, entry.signature);
+      });
+      layerRegistryRef.current = nextRegistry;
+      featureSignatureRef.current = nextSignatures;
       return;
     }
     isInternalUserActionRef.current = false;
 
-    if (currentExternalStr === mapGeoJsonStrRef.current && currentLayerCount === targetFeatureCount) {
+    // Remove stale layers
+    registry.forEach((layer, key) => {
+      if (!targetKeys.has(key)) {
+        removeLayerFromMap(layer);
+        registry.delete(key);
+        signatures.delete(key);
+      }
+    });
+
+    const removeStaleFromContainer = (container: L.FeatureGroup | L.MarkerClusterGroup) => {
+      container.getLayers().forEach((layer) => {
+        const id = getLayerFeatureId(layer);
+        if (id && !targetKeys.has(id)) {
+          container.removeLayer(layer);
+          registry.delete(id);
+          signatures.delete(id);
+        }
+      });
+    };
+    removeStaleFromContainer(group);
+    if (clusterGroup) removeStaleFromContainer(clusterGroup);
+
+    const entriesToApply: TargetFeature[] = [];
+
+    targetMap.forEach((entry) => {
+      const existingLayer = registry.get(entry.key);
+      const existingSignature = signatures.get(entry.key);
+      if (existingLayer && existingSignature === entry.signature) return;
+
+      if (existingLayer) {
+        removeLayerFromMap(existingLayer);
+        registry.delete(entry.key);
+        signatures.delete(entry.key);
+      }
+      entriesToApply.push(entry);
+    });
+
+    if (entriesToApply.length === 0) {
       return;
     }
 
-    const featureCount = geoJsonData?.features?.length ?? 0;
-    console.log(`🗺️ [MapContainer Render] geoJsonData berubah, ${featureCount} fitur akan di-render ke canvas:`, geoJsonData);
+    const finishRender = () => {
+      if (renderTokenRef.current !== token) return;
+      map.invalidateSize();
 
-    mapGeoJsonStrRef.current = currentExternalStr;
-    group.clearLayers();
-
-    if (geoJsonData && geoJsonData.features && featureCount > 0) {
-      try {
-        const geojsonLayer = L.geoJSON(geoJsonData, {
-          style: (feature: any) => {
-            const color = feature.properties?.color || '#3b82f6';
-            return {
-              color: color,
-              fillColor: color,
-              fillOpacity: 0.3,
-              weight: 3,
-            };
-          },
-          pointToLayer: (feature: any, latlng: L.LatLng) => {
-            const color = feature.properties?.color || '#3b82f6';
-            const icon = createCustomPinIcon(color);
-            return L.marker(latlng, { icon });
-          },
-          onEachFeature: (feature: any, layer: any) => {
-            bindLayerInteractiveListeners(layer, feature.properties || {});
-
-            layer.on('pm:edit', () => syncMapToStateRef.current());
-            layer.on('pm:dragend', () => syncMapToStateRef.current());
-            layer.on('pm:remove', () => {
-              geojsonGroupRef.current?.removeLayer(layer);
-              syncMapToStateRef.current();
-            });
+      if (!isInitialFitDoneRef.current) {
+        try {
+          const bounds = L.latLngBounds([]);
+          if (group.getLayers().length > 0) bounds.extend(group.getBounds());
+          if (clusterGroup && clusterGroup.getLayers().length > 0) {
+            bounds.extend(clusterGroup.getBounds());
           }
-        });
-
-        let layerCount = 0;
-        geojsonLayer.eachLayer((layer: any) => {
-          if (!group.hasLayer(layer)) {
-            group.addLayer(layer);
-            layerCount++;
+          if (bounds.isValid()) {
+            map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16, animate: false });
+            isInitialFitDoneRef.current = true;
           }
-        });
-
-        console.log(`✅ [MapContainer Render] Berhasil menambahkan ${layerCount} layer ke canvas map.`);
-
-        map.invalidateSize();
-
-        if (!isInitialFitDoneRef.current && group.getLayers().length > 0) {
-          try {
-            const bounds = group.getBounds();
-            if (bounds && bounds.isValid()) {
-              map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16, animate: true });
-              isInitialFitDoneRef.current = true;
-              console.log(`🔍 [MapContainer Initial] fitBounds applied:`, bounds.toBBoxString());
-            } else {
-              console.warn('⚠️ [MapContainer] bounds tidak valid, tidak bisa fitBounds');
-            }
-          } catch (err) {
-            console.error("Auto fit bounds error:", err);
-          }
+        } catch (err) {
+          console.error('Auto fit bounds error:', err);
         }
-      } catch (err) {
-        console.error('❌ [MapContainer Render Error] L.geoJSON gagal:', err, geoJsonData);
       }
-    }
+    };
+
+    const applyBatch = (start: number) => {
+      if (renderTokenRef.current !== token) return;
+
+      const end = Math.min(start + LAYER_BATCH_SIZE, entriesToApply.length);
+      for (let i = start; i < end; i++) {
+        const entry = entriesToApply[i];
+        try {
+          const layer = createFeatureLayer(entry.feature, entry.key);
+          if (layer) {
+            if (clusterGroup && shouldClusterFeature(entry.feature)) {
+              clusterGroup.addLayer(layer);
+            } else {
+              group.addLayer(layer);
+            }
+            registry.set(entry.key, layer);
+            signatures.set(entry.key, entry.signature);
+          }
+        } catch (err) {
+          console.error('L.geoJSON gagal membuat layer:', err);
+        }
+      }
+
+      if (end < entriesToApply.length) {
+        scheduleNextFrame(() => applyBatch(end));
+      } else {
+        finishRender();
+      }
+    };
+
+    applyBatch(0);
+
+    return () => {
+      renderTokenRef.current++;
+    };
   }, [geoJsonData, isMapReady]);
 
   // Handle zoomToTrigger from sidebar
@@ -409,28 +578,33 @@ export function useMapLayerSync({
     const map = mapInstanceRef.current;
     if (!map || !zoomToTrigger) return;
 
-    const layers = geojsonGroupRef.current?.getLayers() || [];
-    let targetLayer: any = null;
+    const clusterGroup = markerClusterGroupRef.current;
+    const findLayer = (id: string): any => {
+      const registryLayer = layerRegistryRef.current.get(id);
+      if (registryLayer) return registryLayer;
 
-    layers.forEach((layer: any) => {
-      if (layer.getLayers) {
-        layer.getLayers().forEach((subLayer: any) => {
+      const containers: Array<L.FeatureGroup | L.MarkerClusterGroup> = [
+        ...(geojsonGroupRef.current ? [geojsonGroupRef.current] : []),
+        ...(clusterGroup ? [clusterGroup] : []),
+      ];
+      for (const container of containers) {
+        for (const layer of container.getLayers()) {
+          const anyLayer = layer as any;
           if (
-            subLayer._pm_temp_id === zoomToTrigger.id ||
-            subLayer.feature?.properties?.id === zoomToTrigger.id
+            anyLayer._pm_temp_id === id ||
+            anyLayer.feature?.properties?.id === id
           ) {
-            targetLayer = subLayer;
+            return layer;
           }
-        });
-      } else if (
-        layer._pm_temp_id === zoomToTrigger.id ||
-        layer.feature?.properties?.id === zoomToTrigger.id
-      ) {
-        targetLayer = layer;
+        }
       }
-    });
+      return null;
+    };
 
-    if (targetLayer) {
+    const targetLayer = findLayer(zoomToTrigger.id);
+    if (!targetLayer) return;
+
+    const focusTarget = () => {
       setSelectedFeatureId(zoomToTrigger.id);
       if (typeof targetLayer.getLatLng === 'function' && !(targetLayer instanceof L.Polygon || targetLayer instanceof L.Polyline)) {
         map.flyTo(targetLayer.getLatLng(), 16, { animate: true, duration: 1.2 });
@@ -442,33 +616,40 @@ export function useMapLayerSync({
           targetLayer.openPopup?.();
         }
       }
+    };
+
+    if (clusterGroup && clusterGroup.hasLayer(targetLayer) && typeof clusterGroup.zoomToShowLayer === 'function') {
+      clusterGroup.zoomToShowLayer(targetLayer, focusTarget);
+    } else {
+      focusTarget();
     }
   }, [zoomToTrigger]);
 
   // Update focused segment measurements when selectedFeatureId changes
   useEffect(() => {
-    const group = geojsonGroupRef.current;
-    if (!group) return;
-
     if (!selectedFeatureId) {
       clearFocusedMeasurements();
       return;
     }
 
-    let foundLayer: any = null;
-    const layers = group.getLayers();
+    let foundLayer: any = layerRegistryRef.current.get(selectedFeatureId) || null;
 
-    layers.forEach((layer: any) => {
-      if (layer.getLayers) {
-        layer.getLayers().forEach((sub: any) => {
-          if (sub._pm_temp_id === selectedFeatureId) {
-            foundLayer = sub;
+    if (!foundLayer) {
+      const clusterGroup = markerClusterGroupRef.current;
+      const containers: Array<L.FeatureGroup | L.MarkerClusterGroup> = [
+        ...(geojsonGroupRef.current ? [geojsonGroupRef.current] : []),
+        ...(clusterGroup ? [clusterGroup] : []),
+      ];
+      for (const container of containers) {
+        for (const layer of container.getLayers()) {
+          if ((layer as any)._pm_temp_id === selectedFeatureId) {
+            foundLayer = layer;
+            break;
           }
-        });
-      } else if (layer._pm_temp_id === selectedFeatureId) {
-        foundLayer = layer;
+        }
+        if (foundLayer) break;
       }
-    });
+    }
 
     if (foundLayer) {
       updateFocusedMeasurementsForLayer(foundLayer);

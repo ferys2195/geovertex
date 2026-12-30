@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { MarkerClusterGroup as LeafletMarkerClusterGroup } from 'leaflet.markercluster';
 import { BASE_LAYERS } from '../constants/mapLayers.config';
 
 export function useMapCanvasInit(mapContainerRef: React.RefObject<HTMLDivElement | null>) {
   const mapInstanceRef = useRef<L.Map | null>(null);
   const geojsonGroupRef = useRef<L.FeatureGroup | null>(null);
+  const markerClusterGroupRef = useRef<L.MarkerClusterGroup | null>(null);
   const activeTileLayerRef = useRef<L.TileLayer | null>(null);
   const measurementGroupRef = useRef<L.LayerGroup | null>(null);
   const focusedMeasurementGroupRef = useRef<L.LayerGroup | null>(null);
@@ -21,6 +23,7 @@ export function useMapCanvasInit(mapContainerRef: React.RefObject<HTMLDivElement
       zoom: 5,
       zoomControl: false,
       maxZoom: 24,
+      preferCanvas: true,
     });
 
     mapInstanceRef.current = map;
@@ -29,6 +32,31 @@ export function useMapCanvasInit(mapContainerRef: React.RefObject<HTMLDivElement
 
     const group = L.featureGroup().addTo(map);
     geojsonGroupRef.current = group;
+
+    const clusterGroup = new LeafletMarkerClusterGroup({
+      chunkedLoading: true,
+      chunkInterval: 100,
+      chunkDelay: 50,
+      maxClusterRadius: 60,
+      disableClusteringAtZoom: 19,
+      spiderfyOnMaxZoom: true,
+      showCoverageOnHover: false,
+      removeOutsideVisibleBounds: true,
+      zoomToBoundsOnClick: true,
+      animate: true,
+      animateAddingMarkers: false,
+      iconCreateFunction: (cluster) => {
+        const count = cluster.getChildCount();
+        const sizeClass = count < 10 ? 'small' : count < 100 ? 'medium' : 'large';
+        return L.divIcon({
+          html: `<div class="gv-marker-cluster gv-marker-cluster-${sizeClass}"><span>${count}</span></div>`,
+          className: 'gv-marker-cluster-wrapper',
+          iconSize: L.point(40, 40),
+        });
+      },
+    }) as unknown as L.MarkerClusterGroup;
+    clusterGroup.addTo(map);
+    markerClusterGroupRef.current = clusterGroup;
 
     const measurementGroup = L.layerGroup().addTo(map);
     measurementGroupRef.current = measurementGroup;
@@ -50,6 +78,7 @@ export function useMapCanvasInit(mapContainerRef: React.RefObject<HTMLDivElement
       map.remove();
       mapInstanceRef.current = null;
       geojsonGroupRef.current = null;
+      markerClusterGroupRef.current = null;
       measurementGroupRef.current = null;
       focusedMeasurementGroupRef.current = null;
       activeTileLayerRef.current = null;
@@ -82,6 +111,7 @@ export function useMapCanvasInit(mapContainerRef: React.RefObject<HTMLDivElement
   return {
     mapInstanceRef,
     geojsonGroupRef,
+    markerClusterGroupRef,
     measurementGroupRef,
     focusedMeasurementGroupRef,
     activeTileLayerRef,

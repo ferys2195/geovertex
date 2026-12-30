@@ -4,6 +4,7 @@
 @import "shadcn/tailwind.css";
 @import "leaflet/dist/leaflet.css";
 @import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
+@import "leaflet.markercluster/dist/MarkerCluster.Default.css";
 
 /* Custom utility overrides for a premium map experience */
 .leaflet-container {
@@ -29,6 +30,49 @@
 .leaflet-bar a:hover {
   background-color: #f9fafb !important;
   color: #111827 !important;
+}
+
+/* Marker cluster styling for large GPX waypoint sets */
+.gv-marker-cluster-wrapper {
+  background: transparent;
+  border: none;
+}
+
+.gv-marker-cluster {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  background-color: #10b981;
+  box-shadow: 0 4px 10px rgb(16 185 129 / 0.35);
+}
+
+.gv-marker-cluster-small {
+  background-color: #10b981;
+}
+
+.gv-marker-cluster-medium {
+  background-color: #f59e0b;
+  box-shadow: 0 4px 10px rgb(245 158 11 / 0.35);
+}
+
+.gv-marker-cluster-large {
+  background-color: #ef4444;
+  box-shadow: 0 4px 10px rgb(239 68 68 / 0.35);
+}
+
+/* While Geoman draw mode is active, clicks pass through existing features to the map */
+.leaflet-container.geoman-drawing .map-feature-layer,
+.leaflet-container.geoman-drawing .custom-pin-marker,
+.leaflet-container.geoman-drawing .gv-marker-cluster-wrapper {
+  pointer-events: none !important;
 }
 
 /* Custom scrollbars for code editor / sidebar */

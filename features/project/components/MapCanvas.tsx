@@ -55,6 +55,7 @@ export function MapCanvas({
   const {
     mapInstanceRef,
     geojsonGroupRef,
+    markerClusterGroupRef,
     measurementGroupRef,
     focusedMeasurementGroupRef,
     activeLayerId,
@@ -80,6 +81,7 @@ export function MapCanvas({
   const { syncMapToState, bindLayerInteractiveListeners } = useMapLayerSync({
     mapInstanceRef,
     geojsonGroupRef,
+    markerClusterGroupRef,
     isMapReady,
     geoJsonData,
     coordinateMode: activeCoordMode,

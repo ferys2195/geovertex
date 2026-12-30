@@ -46,6 +46,8 @@ export function useGeoJsonSync() {
   }), [mapFeatures]);
 
   const handleUpdateGeoJSON = (data: FeatureCollection) => {
+    const existingById = new Map(mapFeatures.map((feature) => [feature.id, feature]));
+
     const converted: MapFeatureExportData[] = data.features
       .filter((feat) => feat && feat.geometry)
       .map((feat, idx) => {
@@ -64,7 +66,7 @@ export function useGeoJsonSync() {
           latLngs = [[Number(pt[1]), Number(pt[0])]];
         }
 
-        const existing = mapFeatures.find((f) => f.id === props.id);
+        const existing = typeof props.id === "string" ? existingById.get(props.id) : undefined;
         const assignedId = (props.id && props.id !== "undefined")
           ? props.id
           : existing?.id || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `f-${idx}-${Date.now()}`);

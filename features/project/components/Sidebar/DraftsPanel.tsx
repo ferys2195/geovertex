@@ -26,9 +26,12 @@ interface DraftsPanelProps {
   onZoomToFeature?: (featureId: string) => void;
 }
 
+const DRAFT_PAGE_SIZE = 120;
+
 export function DraftsPanel({ tempFeatures, onZoomToFeature }: DraftsPanelProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [gpxFilter, setGpxFilter] = useState<GpxFilterType>("ALL");
+  const [visibleCount, setVisibleCount] = useState(DRAFT_PAGE_SIZE);
 
   const promoteTempFeature = useProjectStore((state) => state.promoteTempFeature);
   const promoteAllTempFeatures = useProjectStore((state) => state.promoteAllTempFeatures);
@@ -152,7 +155,10 @@ export function DraftsPanel({ tempFeatures, onZoomToFeature }: DraftsPanelProps)
               type="text"
               placeholder="Cari draft GPX..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setVisibleCount(DRAFT_PAGE_SIZE);
+              }}
               className="h-8 pl-8 text-xs bg-slate-950/70 border-slate-800 focus:border-emerald-500 text-slate-200"
             />
           </div>
@@ -167,7 +173,10 @@ export function DraftsPanel({ tempFeatures, onZoomToFeature }: DraftsPanelProps)
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setGpxFilter(tab.id)}
+                  onClick={() => {
+                    setGpxFilter(tab.id);
+                    setVisibleCount(DRAFT_PAGE_SIZE);
+                  }}
                   className={`flex-1 text-[11px] font-medium py-1 px-2 rounded-md transition-all whitespace-nowrap flex items-center justify-center gap-1 ${
                     isActive
                       ? "bg-emerald-600 text-white shadow-xs font-semibold"
@@ -258,7 +267,7 @@ export function DraftsPanel({ tempFeatures, onZoomToFeature }: DraftsPanelProps)
 
             {/* Draft Feature List */}
             <div className="space-y-2">
-              {filteredTempFeatures.map((feat, idx) => {
+              {filteredTempFeatures.slice(0, visibleCount).map((feat, idx) => {
                 const isSelected = selectedFeatureId === feat.id;
                 const gpxType = (feat.properties as any)?.gpxType || (feat.type === "Marker" ? "waypoint" : "track");
 
@@ -338,6 +347,18 @@ export function DraftsPanel({ tempFeatures, onZoomToFeature }: DraftsPanelProps)
                   </div>
                 );
               })}
+
+              {filteredTempFeatures.length > visibleCount && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVisibleCount((count) => count + DRAFT_PAGE_SIZE)}
+                  className="w-full h-8 text-[11px] border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  Tampilkan lebih banyak ({filteredTempFeatures.length - visibleCount} tersisa)
+                </Button>
+              )}
             </div>
           </>
         )}

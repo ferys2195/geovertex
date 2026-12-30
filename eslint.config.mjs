@@ -8,7 +8,7 @@ const eslintConfig = defineConfig([
   {
     rules: {
       "max-lines": ["warn", { max: 250, skipBlankLines: true, skipComments: true }],
-      "max-lines-per-function": ["warn", { max: 100, skipBlankLines: true, skipComments: true, IIFE: true }],
+      "max-lines-per-function": ["warn", { max: 100, skipBlankLines: true, skipComments: true, IIFEs: true }],
       "max-len": ["warn", { code: 100, ignoreUrls: true, ignoreStrings: true, ignoreTemplateLiterals: true, ignoreRegExpLiterals: true }],
     },
   },

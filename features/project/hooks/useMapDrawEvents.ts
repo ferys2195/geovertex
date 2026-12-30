@@ -34,6 +34,8 @@ export function useMapDrawEvents({
   const isDrawingRef = useRef<boolean>(false);
   const drawingTypeRef = useRef<string>('');
   const activeWorkingLayerRef = useRef<any>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingHoverRef = useRef<{ lat: number; lng: number } | null>(null);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -67,6 +69,12 @@ export function useMapDrawEvents({
       });
 
       map.pm.setLang('en');
+      map.pm.setGlobalOptions({
+        snappable: true,
+        snapDistance: 20,
+        snapVertex: true,
+        snapSegment: true,
+      });
     }
 
     const handlePmCreate = (e: any) => {
@@ -74,8 +82,6 @@ export function useMapDrawEvents({
       layer._pm_temp_id = typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
         : Math.random().toString(36).substring(2, 11);
-
-      console.log(`🎨 [Geoman Drawing Finish] Bentuk: ${e.shape}, Layer ID: ${layer._pm_temp_id}`, layer.toGeoJSON ? layer.toGeoJSON() : layer);
 
       if (layer instanceof L.Path) {
         layer.setStyle({
@@ -92,6 +98,11 @@ export function useMapDrawEvents({
       });
 
       geojsonGroupRef.current?.addLayer(layer);
+
+      const layerElement = typeof layer.getElement === 'function' ? layer.getElement() : layer._path;
+      if (layerElement?.classList) {
+        layerElement.classList.add('map-feature-layer');
+      }
 
       layer.on('pm:edit', syncMapToState);
       layer.on('pm:dragend', syncMapToState);
@@ -114,12 +125,15 @@ export function useMapDrawEvents({
       if (e.workingLayer) {
         activeWorkingLayerRef.current = e.workingLayer;
       }
+      map.getContainer().classList.add('geoman-drawing');
+      map.closePopup();
       clearDrawingMeasurements();
     };
 
     const handleDrawEnd = () => {
       isDrawingRef.current = false;
       activeWorkingLayerRef.current = null;
+      map.getContainer().classList.remove('geoman-drawing');
       clearDrawingMeasurements();
     };
 
@@ -160,16 +174,30 @@ export function useMapDrawEvents({
       updateDrawingMeasurements(activeWorkingLayerRef.current, drawingTypeRef.current);
     };
 
-    const handleMouseMove = (e: L.LeafletMouseEvent) => {
-      const coords = { lat: e.latlng.lat, lng: e.latlng.lng };
+    const flushHoverCoords = () => {
+      hoverTimerRef.current = null;
+      const coords = pendingHoverRef.current;
+      if (!coords) return;
       setInternalHoverCoords(coords);
       setHoverCoords?.(coords);
+    };
+
+    const handleMouseMove = (e: L.LeafletMouseEvent) => {
+      pendingHoverRef.current = { lat: e.latlng.lat, lng: e.latlng.lng };
+      if (!hoverTimerRef.current) {
+        hoverTimerRef.current = setTimeout(flushHoverCoords, 60);
+      }
       if (activeWorkingLayerRef.current) {
         updateDrawingMeasurements(activeWorkingLayerRef.current, drawingTypeRef.current, e.latlng);
       }
     };
 
     const handleMouseOut = () => {
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      pendingHoverRef.current = null;
       setInternalHoverCoords(null);
       setHoverCoords?.(null);
     };
@@ -197,6 +225,11 @@ export function useMapDrawEvents({
     map.on('click', handleMapClick);
 
     return () => {
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      map.getContainer().classList.remove('geoman-drawing');
       map.off('pm:create', handlePmCreate);
       map.off('pm:remove', handlePmRemove);
       map.off('pm:drawstart', handleDrawStart);
